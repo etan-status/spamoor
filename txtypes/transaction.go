@@ -126,8 +126,8 @@ type IndependentNonceTx interface {
 }
 
 // IdentifiedTx is implemented by transaction types whose identifying hash is not the
-// keccak256 of their encoding, such as an EIP-8141 frame transaction with PROOF frames,
-// whose hash binds its signature hash to the digests of its proofs.
+// keccak256 of their encoding, such as an EIP-8141 frame transaction, whose hash is
+// its signature hash.
 type IdentifiedTx interface {
 	// IdentityHash returns the identifying hash, and false when the transaction is
 	// identified by the hash of its encoding after all.

@@ -93,8 +93,8 @@ func TestFrameTxRoundTrip(t *testing.T) {
 		t.Fatalf("frame list length changed across encoding: got %d, want 3", len(inner.Frames))
 	}
 
-	if inner.Frames[1].Target != nil {
-		t.Fatal("nil target did not survive encoding")
+	if inner.Frames[1].Target == nil || *inner.Frames[1].Target != sender {
+		t.Fatal("nil target was not written as the sender")
 	}
 
 	if inner.Frames[2].Target == nil || *inner.Frames[2].Target != testTarget {
@@ -116,7 +116,7 @@ func TestFrameTxRoundTrip(t *testing.T) {
 
 // TestFrameSigHashElision checks that proof frames elide their proof bytes from the
 // canonical signature hash (both over the signature hash and over an explicit msg),
-// while the transaction hash binds the proof digests.
+// and so from the transaction hash, which is the signature hash.
 func TestFrameSigHashElision(t *testing.T) {
 	key, err := crypto.GenerateKey()
 	if err != nil {
@@ -141,9 +141,9 @@ func TestFrameSigHashElision(t *testing.T) {
 		t.Fatal("signing a proof frame changed the signature hash")
 	}
 
-	// An explicit-msg proof frame also elides its proof bytes from the signature hash
-	// (EIPs#12848): replacing proof bytes of the same length keeps SigHash identical
-	// while changing the transaction hash.
+	// An explicit-msg proof frame also elides its proof bytes from the signature hash:
+	// replacing proof bytes of the same length keeps SigHash identical, and with it the
+	// transaction hash.
 	digest := common.HexToHash("0x1122334455667788112233445566778811223344556677881122334455667788")
 	explicit, err := ProtocolProofFrame(Secp256k1Verifier, common.BytesToHash(testTarget.Bytes()), digest)
 	if err != nil {
@@ -161,8 +161,8 @@ func TestFrameSigHashElision(t *testing.T) {
 		t.Fatal("replacing explicit-msg proof bytes changed the signature hash")
 	}
 
-	if NewTx(tx).Hash() == withEmptyTxHash {
-		t.Fatal("replacing explicit-msg proof bytes did not change the transaction hash")
+	if NewTx(tx).Hash() != withEmptyTxHash {
+		t.Fatal("replacing explicit-msg proof bytes changed the transaction hash")
 	}
 }
 
@@ -273,7 +273,7 @@ func TestFrameIntrinsicGas(t *testing.T) {
 
 	// 12000 base + 3*475 per frame.
 	want := uint64(12_000 + 3*475)
-	// Proof frame data: weighted claim (64 bytes) + flat all-non-zero proof (65 bytes).
+	// Proof frame data: weighted claim (66 bytes) + flat all-non-zero proof (65 bytes).
 	want += StandardTokenCost * (weightedTokens(proofFrame.Data[:ProofClaimLength]) + floorTokens(proofFrame.Data[ProofClaimLength:]))
 	// User op frame data: two zero bytes (1 token each) and two non-zero (4 tokens each).
 	want += StandardTokenCost * (1 + 4 + 4 + 1)
@@ -284,17 +284,14 @@ func TestFrameIntrinsicGas(t *testing.T) {
 		t.Fatalf("intrinsic gas = %d, want %d", got, want)
 	}
 
-	// EIP-8141@4ac9c0fd: floor prices every RLP-encoded byte of every frame at FloorGasPerByte (64),
-	// excluding per-frame and value-transfer charges.
-	contentBytes := uint64(0)
+	// The floor prices 70 bytes of every frame and its data at FloorGasPerByte (64), and
+	// the secp256k1 proof at ProofFloorGasPerByte (48), excluding per-frame and
+	// value-transfer charges.
+	wantFloor := uint64(12_000)
 	for _, f := range tx.Frames {
-		raw, err := rlp.EncodeToBytes(f)
-		if err != nil {
-			t.Fatal(err)
-		}
-		contentBytes += uint64(len(raw))
+		wantFloor += FloorGasPerByte * uint64(70+len(f.Data))
 	}
-	wantFloor := uint64(12_000) + FloorGasPerByte*contentBytes
+	wantFloor -= (FloorGasPerByte - ProofFloorGasPerByte) * Secp256k1ProofLength
 
 	if got := tx.CalldataFloorGas(); got != wantFloor {
 		t.Fatalf("calldata floor gas = %d, want %d", got, wantFloor)
@@ -410,7 +407,7 @@ func TestFrameValidatePayload(t *testing.T) {
 		{"unknown mode", func(tx *FrameTx) { tx.Frames[2].Mode = FrameModeDepVerify + 1 }},
 		{"proof after non-proof", func(tx *FrameTx) { tx.Frames[0], tx.Frames[1] = tx.Frames[1], tx.Frames[0] }},
 		{"proof short claim", func(tx *FrameTx) { tx.Frames[0].Data = tx.Frames[0].Data[:63] }},
-		{"proof zero key", func(tx *FrameTx) { clear(tx.Frames[0].Data[:32]) }},
+		{"proof zero key", func(tx *FrameTx) { clear(tx.Frames[0].Data[claimKeyStart : claimKeyStart+32]) }},
 		{"proof with removed commit flag", func(tx *FrameTx) { tx.Frames[0].Flags = 0x8 }},
 		{"proof with explicit msg and removed commit flag", func(tx *FrameTx) {
 			tx.Frames[0].Data[63] = 1

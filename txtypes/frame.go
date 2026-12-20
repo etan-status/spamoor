@@ -50,7 +50,8 @@ const (
 	StateBytesPerStorageSet  = 64                         // EIP-8037
 	StandardTokenCost        = 4                          // EIP-7976
 	TotalCostFloorPerToken   = 16                         // EIP-7976
-	FloorGasPerByte          = TotalCostFloorPerToken * 4 // 64, EIP-7976 / EIP-8141@4ac9c0fd
+	FloorGasPerByte          = TotalCostFloorPerToken * 4 // 64, EIP-7976 / EIP-8141
+	ProofFloorGasPerByte     = 48                         // SECP256K1 and LEANSPHINCS proofs, EIP-8141
 	SetDelegateDataLength    = 24                         // selector (4) || delegate (20), EIP-8141 / EIP-7851
 	SetSelfDelegateAccessGas = 100                        // WARM_ACCESS, EIP-7851
 	SetSelfDelegateWriteGas  = 9_000                      // ACCOUNT_WRITE, EIP-7851
@@ -257,14 +258,22 @@ type frameEnvelope struct {
 	BlobHashes []common.Hash
 }
 
-// envelope returns the transaction payload fields in canonical RLP order.
+// envelope returns the transaction payload fields in canonical RLP order. A nil target
+// is written as the sender, since the transaction has to name every target, except in
+// a dependency frame, which has none.
 func (tx *FrameTx) envelope() []any {
-	return tx.envelopeWith(tx.Frames)
-}
+	frames := make([]*Frame, len(tx.Frames))
 
-// envelopeWith returns the envelope with the frame list replaced, which is how the
-// signature hash elides proof bytes.
-func (tx *FrameTx) envelopeWith(frames any) []any {
+	for i, frame := range tx.Frames {
+		frames[i] = frame
+
+		if frame.Target == nil && !frame.IsDependency() {
+			resolved, sender := *frame, tx.Sender
+			resolved.Target = &sender
+			frames[i] = &resolved
+		}
+	}
+
 	fees := &frameFeeBudget{MaxFee: tx.Fees.MaxFee, GasTipCap: tx.Fees.GasTipCap}
 
 	return []any{tx.ChainID, tx.NonceKeys, tx.NonceSeq, tx.Sender, frames, fees, tx.BlobHashes}
@@ -682,10 +691,11 @@ func DecodeFrameTxWithExtensions(b []byte, ext FrameExtensions) (*Transaction, e
 	return tx, nil
 }
 
-// SigHash returns the canonical signature hash.
+// SigHash returns the canonical signature hash, the first 32 bytes of the 40-byte one
+// that EIP-6493's scheme computes over the transaction payload's SSZ root.
 //
-// Each leading PROOF frame's data is replaced by [claim, len(proof)]. An unset max_fee
-// is filled from the per-gas caps the same way signing will derive it.
+// The payload holds each proof frame's claim and the length of its proof. An unset
+// max_fee is filled from the per-gas caps the same way signing will derive it.
 func (tx *FrameTx) SigHash() (common.Hash, error) {
 	hashed := tx
 
@@ -700,7 +710,12 @@ func (tx *FrameTx) SigHash() (common.Hash, error) {
 		hashed = &derived
 	}
 
-	return prefixedRlpHash(FrameTxType, hashed.envelopeWith(hashed.elidedFrames())), nil
+	hash, err := hashed.sigHash40()
+	if err != nil {
+		return common.Hash{}, err
+	}
+
+	return common.Hash(hash[:common.HashLength]), nil
 }
 
 // DeriveMaxFee sets an unset max_fee to the budget the per-gas caps buy: MaxGas at
@@ -824,33 +839,37 @@ func (tx *FrameTx) CalldataFloorGas() uint64 {
 	return tx.CalldataFloorGasFor(tx.Extensions)
 }
 
-// frameRLPLen returns the canonical RLP-encoded byte length of frame.
-func frameRLPLen(frame *Frame) uint64 {
-	f := *frame
-	if f.Value == nil {
-		f.Value = new(uint256.Int)
+// frameFloorFieldBytes is the size of the types of a frame's fields other than data:
+// mode and flags (1 byte each), target (20), the two limits (8 each) and value (32).
+const frameFloorFieldBytes = 70
+
+// frameFloorGas prices a frame's data and frameFloorFieldBytes at FloorGasPerByte, and
+// the proof of a proof frame for a SECP256K1 or LEANSPHINCS verifier at
+// ProofFloorGasPerByte.
+func frameFloorGas(frame *Frame) uint64 {
+	proofBytes := 0
+
+	if frame.IsProof() && frame.Target != nil && (*frame.Target == Secp256k1Verifier || *frame.Target == LeanSphincsVerifier) {
+		if end := claimLength(frame.Data); end > 0 {
+			proofBytes = len(frame.Data) - end
+		}
 	}
 
-	raw, err := rlp.EncodeToBytes(&f)
-	if err != nil {
-		return uint64(len(frame.Data))
-	}
+	gas := saturatingMul(FloorGasPerByte, uint64(frameFloorFieldBytes+len(frame.Data)-proofBytes))
 
-	return uint64(len(raw))
+	return saturatingAdd(gas, saturatingMul(ProofFloorGasPerByte, uint64(proofBytes)))
 }
 
-// CalldataFloorGasFor returns the EIP-7976 / EIP-8141@4ac9c0fd floor cost of the
-// transaction under the given protocol extensions. Every RLP-encoded byte of every
-// frame is priced at FloorGasPerByte (64); per-frame and value-transfer charges belong
-// only to the standard intrinsic side.
+// CalldataFloorGasFor returns the EIP-7976 / EIP-8141 floor cost of the transaction
+// under the given protocol extensions: frameFloorGas of every frame. Per-frame and
+// value-transfer charges belong only to the standard intrinsic side.
 func (tx *FrameTx) CalldataFloorGasFor(ext FrameExtensions) uint64 {
-	contentBytes := uint64(0)
+	gas := uint64(FrameTxIntrinsicCost)
 
 	for _, frame := range tx.Frames {
-		contentBytes = saturatingAdd(contentBytes, frameRLPLen(frame))
+		gas = saturatingAdd(gas, frameFloorGas(frame))
 	}
 
-	gas := saturatingAdd(uint64(FrameTxIntrinsicCost), saturatingMul(FloorGasPerByte, contentBytes))
 	gas = saturatingAdd(gas, tx.DependencyProofGas())
 
 	if ext.Has(FrameExtKeyedNonces) {

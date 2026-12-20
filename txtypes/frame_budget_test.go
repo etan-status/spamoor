@@ -121,7 +121,7 @@ func TestFrameSigHashCommitsToProofLength(t *testing.T) {
 }
 
 // TestFrameElidedProofPricing checks that proof bytes in a PROOF frame are priced at
-// the flat all-non-zero rate while the 64-byte claim uses weighted calldata pricing.
+// the flat all-non-zero rate while the claim uses weighted calldata pricing.
 func TestFrameElidedProofPricing(t *testing.T) {
 	sender := crypto.PubkeyToAddress(mustKey(t).PublicKey)
 	zeros := make([]byte, 10)

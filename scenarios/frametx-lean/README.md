@@ -4,13 +4,14 @@ Send [EIP-8141](https://eips.ethereum.org/EIPS/eip-8141) frame transactions from
 authenticate with **leanSPHINCS**, the post-quantum signature scheme the protocol verifies itself.
 
 Every transaction leads with a `PROOF` frame for the `LEANSPHINCS_VERIFIER` (`0x81a3`, 21,200 gas;
-21,300 with entry access) that carries `keccak256(pk)`, a zero message word standing for the
-signature hash, the 36-byte public key, and a 5,646-byte leanSPHINCS signature (5,746 bytes total).
+21,300 with entry access) that carries the claim's lengths `0x2020`, `keccak256(pk)`, a zero message
+word standing for the signature hash, the 36-byte public key, and a 5,646-byte leanSPHINCS signature
+(5,748 bytes total).
 The account's `VERIFY` frame never sees the signature: it asks `HASCLAIM` whether that claim was
 proven for the key hash it stores in slot 0, and approves.
 
 ```
-frame 0  PROOF   target=0x81a3   data = keccak256(pk) || bytes32(0) || pk[36] || sig[5646]
+frame 0  PROOF   target=0x81a3   data = 0x2020 || keccak256(pk) || bytes32(0) || pk[36] || sig[5646]
 frame 1  VERIFY  target=account  self_verify
 frame 2… SENDER                  the frames of the selected shape
 ```

@@ -398,23 +398,6 @@ var violations = []violation{
 		},
 	},
 	{
-		// Every PROOF frame must carry a non-zero claim key.
-		name:          "zero-key-proof",
-		alwaysInvalid: true,
-		apply: func(tx *txtypes.FrameTx) error {
-			frame := txtypes.ProofFrame(
-				txtypes.Secp256k1Verifier,
-				common.Hash{},
-				common.HexToHash("0x01"),
-				bytes.Repeat([]byte{0x11}, txtypes.Secp256k1ProofLength),
-				txtypes.ProtocolVerifierEntryGas+txtypes.Secp256k1VerifierGas,
-			)
-			tx.Frames = append([]*txtypes.Frame{frame}, tx.Frames...)
-
-			return nil
-		},
-	},
-	{
 		// Pre-EIPs#12852 6-field payload omitting nonce_keys: every conformant client
 		// must reject it at RLP decode, catching clients still accepting the legacy
 		// 6-field layout.

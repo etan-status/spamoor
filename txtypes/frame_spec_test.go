@@ -352,7 +352,7 @@ func TestFrameP256Verification(t *testing.T) {
 	proof[95] = 1
 	proof[127] = 1
 	offCurveKey := common.BytesToHash(P256Signer(uint256.NewInt(1).ToBig(), uint256.NewInt(1).ToBig()).Bytes())
-	copy(offCurve.Frames[1].Data[:32], offCurveKey[:])
+	copy(offCurve.Frames[1].Data[claimKeyStart:], offCurveKey[:])
 
 	if err := offCurve.VerifyProofs(); err == nil {
 		t.Fatal("a public key off the curve verified")

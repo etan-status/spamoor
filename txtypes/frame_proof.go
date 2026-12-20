@@ -16,13 +16,16 @@ import (
 	"github.com/ethpandaops/spamoor/txtypes/leansphincs"
 )
 
-// EIP-8141 PROOF frames, as of EIP-8141@d44d2fd4 (hegota-devnet-0).
+// EIP-8141 PROOF frames, as of ethereum/EIPs#12845@c3fefb2943 (EIP-8141@c1f411a686).
 //
 // A proof frame asserts the claim (verifier, key, msg): its target is the verifier and
-// its data is key (32 bytes) || msg (32 bytes) || proof. A zero msg stands for the
-// canonical signature hash. Proof frames lead the frame list and carry zero flags.
+// its data is the claim k || m || key (k bytes) || msg (m bytes), with k and m from 32
+// to 64, followed by the proof. This package builds claims of a 32-byte key and msg.
+// A msg of 32 zero bytes stands for the canonical signature hash. Proof frames lead
+// the frame list and carry zero flags.
 const (
-	ProofClaimLength = 64
+	ProofClaimLength = 2 + 32 + 32 // k || m || key || msg of a 32-byte key and msg
+	claimKeyStart    = 2
 
 	Secp256k1ProofLength       = 65                                                      // v || r || s, v the recovery id 0 or 1
 	P256ProofLength            = 128                                                     // r || s || qx || qy
@@ -79,7 +82,7 @@ func protocolVerifierCost(addr common.Address) (gas uint64, proofLength int, ok 
 // zero msg claims the canonical signature hash.
 func ProofFrame(verifier common.Address, key, msg common.Hash, proof []byte, executionGas uint64) *Frame {
 	data := make([]byte, 0, ProofClaimLength+len(proof))
-	data = append(append(append(data, key[:]...), msg[:]...), proof...)
+	data = append(append(append(append(data, common.HashLength, common.HashLength), key[:]...), msg[:]...), proof...)
 
 	return &Frame{
 		Mode:   FrameModeProof,
@@ -115,8 +118,8 @@ func Secp256k1ProofFrame(signer common.Address) *Frame {
 
 // LeanSphincsProofFrame builds the unsigned proof frame of a leanSPHINCS signature over
 // the canonical signature hash under publicKeyHash (keccak256(pk)), which an account
-// tests for with HASCLAIM. Its data is key[32] || msg[32] || pk[36] || sig[5646]
-// (5,746 bytes total). Sign it with SignProofLeanSphincs.
+// tests for with HASCLAIM. Its data is 0x2020 || key[32] || msg[32] || pk[36] ||
+// sig[5646] (5,748 bytes total). Sign it with SignProofLeanSphincs.
 func LeanSphincsProofFrame(publicKeyHash common.Hash) *Frame {
 	frame, _ := ProtocolProofFrame(LeanSphincsVerifier, publicKeyHash, common.Hash{})
 
@@ -127,14 +130,36 @@ func LeanSphincsProofFrame(publicKeyHash common.Hash) *Frame {
 func (f *Frame) IsProof() bool { return f.Mode == FrameModeProof }
 
 // ProofClaim splits a proof frame's data into key, msg and proof as written: a zero msg
-// is not resolved. It reports false for any other frame or a data too short to hold a
-// claim.
+// is not resolved. It reports false for any other frame, a data that holds no claim,
+// and a claim whose key or msg is not 32 bytes long.
 func (f *Frame) ProofClaim() (key, msg common.Hash, proof []byte, ok bool) {
-	if !f.IsProof() || len(f.Data) < ProofClaimLength {
+	if !f.IsProof() || claimLength(f.Data) != ProofClaimLength {
 		return common.Hash{}, common.Hash{}, nil, false
 	}
 
-	return common.BytesToHash(f.Data[:32]), common.BytesToHash(f.Data[32:64]), f.Data[ProofClaimLength:], true
+	msgStart := claimKeyStart + common.HashLength
+
+	return common.BytesToHash(f.Data[claimKeyStart:msgStart]), common.BytesToHash(f.Data[msgStart:ProofClaimLength]), f.Data[ProofClaimLength:], true
+}
+
+// claimLength returns EIP-8141's claim_length: the length of the claim k || m || key ||
+// msg that a proof frame's data starts with, or 0 for data that holds none, as when k
+// or m is outside 32 to 64 or the key is all zero.
+func claimLength(data []byte) int {
+	if len(data) < claimKeyStart {
+		return 0
+	}
+
+	k, m := int(data[0]), int(data[1])
+	if k < 32 || k > 64 || m < 32 || m > 64 || len(data) < claimKeyStart+k+m {
+		return 0
+	}
+
+	if bytes.Equal(data[claimKeyStart:claimKeyStart+k], make([]byte, k)) {
+		return 0
+	}
+
+	return claimKeyStart + k + m
 }
 
 // ProofCount returns the number of leading proof frames.
@@ -147,68 +172,20 @@ func (tx *FrameTx) ProofCount() int {
 	return count
 }
 
-// elidedFrames returns the frames as the canonical signature hash includes them: each
-// proof frame's data becomes [claim, len(proof)]. The other fields keep the encoding of
-// Frame.
-func (tx *FrameTx) elidedFrames() []any {
-	frames := make([]any, len(tx.Frames))
-
-	for i, frame := range tx.Frames {
-		if !frame.IsProof() || len(frame.Data) < ProofClaimLength {
-			frames[i] = frame
-
-			continue
-		}
-
-		claim, proof := frame.Data[:ProofClaimLength], frame.Data[ProofClaimLength:]
-		data := []any{claim, uint64(len(proof))}
-
-		var target any = []byte{}
-		if frame.Target != nil {
-			target = *frame.Target
-		}
-
-		value := frame.Value
-		if value == nil {
-			value = new(uint256.Int)
-		}
-
-		frames[i] = []any{frame.Mode, frame.Flags, target, frame.Limits, value, data}
-	}
-
-	return frames
-}
-
-// IdentityHash returns the identifying hash of a frame transaction,
-// keccak256(0x06 || rlp([sig_hash, witness_hash])), where witness_hash is keccak256 of
-// the concatenated keccak256 digests of every proof frame's proof, in frame order.
+// IdentityHash returns the identifying hash of a frame transaction, its canonical
+// signature hash, so transactions that differ only in proofs of the same length share
+// it.
 func (tx *FrameTx) IdentityHash() (common.Hash, bool) {
 	sigHash, err := tx.SigHash()
-	if err != nil {
-		return common.Hash{}, false
-	}
 
-	var digests []byte
-
-	for _, frame := range tx.Frames {
-		if frame.IsProof() {
-			proof := []byte{}
-			if len(frame.Data) > ProofClaimLength {
-				proof = frame.Data[ProofClaimLength:]
-			}
-
-			digests = append(digests, crypto.Keccak256(proof)...)
-		}
-	}
-
-	return prefixedRlpHash(FrameTxType, []any{sigHash, crypto.Keccak256Hash(digests)}), true
+	return sigHash, err == nil
 }
 
 // frameDataCost prices a frame's data in the intrinsic cost. A proof is elided from the
 // signature hash, so it is priced as if all non-zero.
 func (tx *FrameTx) frameDataCost(frame *Frame) uint64 {
-	if frame.IsProof() && len(frame.Data) >= ProofClaimLength {
-		return StandardTokenCost * (weightedTokens(frame.Data[:ProofClaimLength]) + floorTokens(frame.Data[ProofClaimLength:]))
+	if end := claimLength(frame.Data); frame.IsProof() && end > 0 {
+		return StandardTokenCost * (weightedTokens(frame.Data[:end]) + floorTokens(frame.Data[end:]))
 	}
 
 	return calldataCost(frame.Data)
@@ -234,13 +211,8 @@ func (tx *FrameTx) validateProofFrames() error {
 			return fmt.Errorf("%w: proof frame %d budgets state gas", ErrInvalidFrameTx, i)
 		}
 
-		key, _, _, ok := frame.ProofClaim()
-		if !ok {
+		if claimLength(frame.Data) == 0 {
 			return fmt.Errorf("%w: proof frame %d data holds no claim", ErrInvalidFrameTx, i)
-		}
-
-		if key == (common.Hash{}) {
-			return fmt.Errorf("%w: proof frame %d has a zero key", ErrInvalidFrameTx, i)
 		}
 	}
 
@@ -329,7 +301,7 @@ func (tx *FrameTx) SignProofP256(index int, key *ecdsa.PrivateKey) error {
 	}
 
 	signer := common.BytesToHash(P256Signer(key.X, key.Y).Bytes())
-	copy(tx.Frames[index].Data[:32], signer[:])
+	copy(tx.Frames[index].Data[claimKeyStart:], signer[:])
 
 	return tx.SignProofWith(index, func(msg common.Hash) ([]byte, error) {
 		r, s, err := ecdsa.Sign(rand.Reader, key, msg[:])
@@ -362,7 +334,7 @@ func (tx *FrameTx) SignProofLeanSphincs(index int, key *leansphincs.Key) error {
 
 	publicKey := key.PublicKey()
 	keyHash := crypto.Keccak256Hash(publicKey[:])
-	copy(tx.Frames[index].Data[:32], keyHash[:])
+	copy(tx.Frames[index].Data[claimKeyStart:], keyHash[:])
 
 	return tx.SignProofWith(index, func(msg common.Hash) ([]byte, error) {
 		var padded [leansphincs.MessageSize]byte
@@ -407,7 +379,8 @@ func (tx *FrameTx) signProofFrames(key *ecdsa.PrivateKey) error {
 }
 
 // VerifyProofs checks the claim of every proof frame whose verifier is a protocol
-// verifier, as a client evaluates them natively. Contract verifiers are not checked.
+// verifier, as a client evaluates them natively, and fails a claim whose key or msg
+// is not 32 bytes. Contract verifiers are not checked.
 func (tx *FrameTx) VerifyProofs() error {
 	sigHash, err := tx.SigHash()
 	if err != nil {
@@ -415,9 +388,17 @@ func (tx *FrameTx) VerifyProofs() error {
 	}
 
 	for i, frame := range tx.Frames {
-		key, msg, proof, ok := frame.ProofClaim()
-		if !ok || frame.Target == nil {
+		if !frame.IsProof() || frame.Target == nil {
 			continue
+		}
+
+		if _, ok := ProtocolVerifierName(*frame.Target); !ok {
+			continue
+		}
+
+		key, msg, proof, ok := frame.ProofClaim()
+		if !ok {
+			return fmt.Errorf("%w: proof frame %d: claim key or msg is not 32 bytes", ErrInvalidFrameTx, i)
 		}
 
 		if msg == (common.Hash{}) {
@@ -431,8 +412,6 @@ func (tx *FrameTx) VerifyProofs() error {
 			err = verifyP256Proof(key, msg, proof)
 		case LeanSphincsVerifier:
 			err = verifyLeanSphincsProof(key, msg, proof)
-		default:
-			continue
 		}
 
 		if err != nil {

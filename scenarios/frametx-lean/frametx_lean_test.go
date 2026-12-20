@@ -106,8 +106,8 @@ func TestBuildTx(t *testing.T) {
 			t.Fatalf("%s: decoded hash %s != %s", shape.Name, decoded.Hash(), tx.Hash())
 		}
 
-		// The calldata floor prices every frame byte at 64 gas per byte.
-		if gas := frameTx.MaxGas(); gas < txtypes.FloorGasPerByte*uint64(len(proof.Data)) {
+		// The calldata floor prices a leanSPHINCS proof at 48 gas per byte.
+		if gas := frameTx.MaxGas(); gas < txtypes.ProofFloorGasPerByte*uint64(len(proof.Data)) {
 			t.Fatalf("%s: max gas %d is below the floor of the proof", shape.Name, gas)
 		}
 	}
