@@ -121,7 +121,7 @@ jobs:
     with:
       ref: ${{ needs.prinfo.outputs.commit_ref }} # exact branch HEAD, NOT the PR/base merge. DO NOT REMOVE.
       docker: false
-      docker_repository: "ghcr.io/ethpandaops/spamoor"
+      docker_repository: "ghcr.io/${{ github.repository }}"
       docker_tag_prefix: ${{needs.prinfo.outputs.docker_tag}}
       additional_tags: "['${{needs.prinfo.outputs.docker_tag}}','${{needs.prinfo.outputs.docker_tag}}-latest']"
 
@@ -138,7 +138,7 @@ jobs:
     with:
       ref: ${{ needs.prinfo.outputs.commit_ref }} # exact branch HEAD, NOT the PR/base merge. DO NOT REMOVE.
       docker: true
-      docker_repository: "ghcr.io/ethpandaops/spamoor"
+      docker_repository: "ghcr.io/${{ github.repository }}"
       docker_tag_prefix: ${{needs.prinfo.outputs.docker_tag}}
       additional_tags: "['${{needs.prinfo.outputs.docker_tag}}','${{needs.prinfo.outputs.docker_tag}}-latest']"
     secrets:

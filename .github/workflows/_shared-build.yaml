@@ -268,6 +268,7 @@ jobs:
         fi
         echo "digest=$digest" >> "$GITHUB_OUTPUT"
     - name: Attest and mirror amd64 docker images to Docker Hub
+      if: github.repository_owner == 'ethpandaops'
       uses: ethpandaops/actions/mirror-image@738aeadbcdc54f1c9af659d35f8ef29dd5c0fae6
       with:
         tags: |
@@ -339,6 +340,7 @@ jobs:
         fi
         echo "digest=$digest" >> "$GITHUB_OUTPUT"
     - name: Attest and mirror arm64 docker images to Docker Hub
+      if: github.repository_owner == 'ethpandaops'
       uses: ethpandaops/actions/mirror-image@738aeadbcdc54f1c9af659d35f8ef29dd5c0fae6
       with:
         tags: |
@@ -385,6 +387,7 @@ jobs:
         digest=$(jq -er '."containerimage.descriptor".digest' "$RUNNER_TEMP/manifest.json")
         echo "digest=$digest" >> "$GITHUB_OUTPUT"
     - name: Attest and mirror multiarch docker manifest to Docker Hub
+      if: github.repository_owner == 'ethpandaops'
       uses: ethpandaops/actions/mirror-image@738aeadbcdc54f1c9af659d35f8ef29dd5c0fae6
       with:
         tags: ${{ inputs.docker_repository }}:${{ inputs.docker_tag_prefix }}-${{ steps.vars.outputs.sha_short }}
@@ -441,6 +444,7 @@ jobs:
           echo "${name}_digest=$digest" >> "$GITHUB_OUTPUT"
         done
     - name: "Attest and mirror additional docker manifest to Docker Hub: ${{ matrix.tag }}"
+      if: github.repository_owner == 'ethpandaops'
       uses: ethpandaops/actions/mirror-image@738aeadbcdc54f1c9af659d35f8ef29dd5c0fae6
       with:
         tags: |
